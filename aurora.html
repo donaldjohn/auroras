@@ -133,6 +133,13 @@
 
             vec3 finalColor = color * intensity * mask;
 
+            // 添加星空背景 (闪烁的点)
+            float stars = fract(sin(dot(uv * u_resolution.xy, vec2(12.9898, 78.233))) * 43758.5453);
+            if (stars > 0.9995) {
+                float blink = 0.5 + 0.5 * sin(t * 5.0 + stars * 100.0);
+                finalColor += vec3(stars) * blink * (1.0 - intensity * 0.5); // 在极光较强处星点变淡
+            }
+
             // 深色背景底色
             finalColor += vec3(0.01, 0.02, 0.04);
 
