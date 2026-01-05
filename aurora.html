@@ -47,25 +47,21 @@
         uniform vec2 u_resolution;
         uniform vec2 u_mouse;
 
-        // 柔和随机函数
-        vec2 hash22(vec2 p) {
-            vec3 p3 = fract(vec3(p.xyx) * vec3(.1031, .1030, .0973));
-            p3 += dot(p3, p3.yzx + 33.33);
-            return fract((p3.xx + p3.yz) * p3.zy);
+        // 基础随机
+        float hash(vec2 p) {
+            return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
         }
 
-        // 极柔和的梯度噪声
+        // 平滑噪声
         float noise(vec2 p) {
             vec2 i = floor(p);
             vec2 f = fract(p);
-            vec2 u = f * f * (3.0 - 2.0 * f);
-            return mix(mix(dot(hash22(i + vec2(0.0, 0.0)) - 0.5, f - vec2(0.0, 0.0)),
-                           dot(hash22(i + vec2(1.0, 0.0)) - 0.5, f - vec2(1.0, 0.0)), u.x),
-                       mix(dot(hash22(i + vec2(0.0, 1.0)) - 0.5, f - vec2(0.0, 1.0)),
-                           dot(hash22(i + vec2(1.0, 1.0)) - 0.5, f - vec2(1.0, 1.0)), u.x), u.y) + 0.5;
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+                       mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
         }
 
-        // 大尺度的云雾FBM
+        // 高质量FBM噪声，用于扭曲空间
         float fbm(vec2 p) {
             float v = 0.0;
             float a = 0.5;
@@ -77,74 +73,77 @@
             return v;
         }
 
+        // 极光带：实现有机弯曲、丝纹细节和正确的色彩消散
+        // 返回 vec4: rgb 为颜色, a 为亮度
+        vec4 auroraBand(vec2 p, float time, float i) {
+            float t = time * 0.12 + i * 1.33;
+
+            // 1. 坐标扭曲 (使用更柔和的系数防止折叠)
+            vec2 warp = vec2(fbm(p * 0.4 + t * 0.1), fbm(p * 0.3 - t * 0.15));
+            vec2 p_warped = p + warp * 0.5;
+
+            // 2. 改进的路径逻辑
+            float angle = 0.5 + i * 0.45;
+            vec2 dir = vec2(cos(angle), sin(angle));
+            float path = dot(p_warped, dir) + sin(p_warped.x * 0.6 + t) * 0.25;
+
+            // 极度平滑的距离计算
+            float dist = sqrt(path * path + 0.05);
+            dist = abs(path - (i - 1.5) * 0.6);
+
+            // 3. 形状控制 - 使用极其平缓的衰减
+            float thickness = 3.5 + fbm(p_warped * 0.1) * 2.0;
+            float band = exp(-dist * dist * thickness);
+            float glow = exp(-dist * 1.0) * 0.3;
+
+            // 4. 丝状细节 - 增加宏观平滑度
+            float streaks = smoothstep(-0.8, 1.8, noise(vec2(p_warped.x * 5.0, p_warped.y * 1.2 + t * 0.2)));
+            float intensity = (band * (0.4 + 0.6 * streaks) + glow);
+
+            // 5. 色彩计算 (使用同样的 warped 坐标保证空间一致)
+            vec3 colBottom = vec3(0.0, 1.0, 0.6);
+            vec3 colTop = vec3(0.6, 0.2, 1.0);
+            float colorMix = clamp(p_warped.y * 0.3 + 0.5 + sin(t * 0.8 + i) * 0.2, 0.0, 1.0);
+            vec3 color = mix(colBottom, colTop, colorMix);
+
+            return vec4(color, intensity);
+        }
+
         void main() {
             vec2 uv = gl_FragCoord.xy / u_resolution.xy;
-            // 以左上角为原点的坐标系
-            vec2 p = (gl_FragCoord.xy / min(u_resolution.x, u_resolution.y));
-            p.y = (u_resolution.y / min(u_resolution.x, u_resolution.y)) - p.y;
+            vec2 p = (gl_FragCoord.xy * 2.0 - u_resolution.xy) / min(u_resolution.x, u_resolution.y);
 
-            // 速度降至 0.5 倍 (0.4 -> 0.2)，更显深邃宁静
-            float t = u_time * 0.2;
+            // 抖动噪声
+            float dither = hash(uv + fract(u_time)) * 0.012;
 
-            // 鼠标交互：极其轻微的搅动
-            vec2 mouse = vec2(u_mouse.x / min(u_resolution.x, u_resolution.y),
-                             (u_resolution.y - u_mouse.y) / min(u_resolution.x, u_resolution.y));
-            float mDist = length(p - mouse);
-            p += (mouse - p) * exp(-mDist * 4.0) * 0.15;
+            // 鼠标交互
+            vec2 mouse = (u_mouse * 2.0 - u_resolution.xy) / min(u_resolution.x, u_resolution.y);
+            p += (mouse - p) * 0.04 * exp(-length(p - mouse) * 1.2);
 
-            // 领域扭曲：减小缩放倍数 (p * 0.8)，使纹理更平顺宽大
-            vec2 offset = vec2(t * 0.3, -t * 0.2);
-            vec2 q = vec2(fbm(p * 0.8 + offset), fbm(p * 0.8 - offset * 0.5));
-            vec2 r = vec2(fbm(p * 0.8 + q * 1.2 + offset * 0.5), fbm(p * 0.8 + q * 1.5 - offset * 0.3));
+            float time = u_time * 0.8;
+            vec3 finalColor = vec3(0.0);
 
-            // 最终云雾密度
-            float f = fbm(p * 0.8 + r * 1.8);
+            for(float i = 0.0; i < 4.0; i++) {
+                vec4 res = auroraBand(p, time, i);
 
-            // --- 丰富多彩的极光调色盘 ---
-            // 1. 核心极光绿 (保留主调)
-            vec3 col_green  = vec3(0.05, 1.0, 0.45);
-            // 2. 深度电光蓝
-            vec3 col_blue   = vec3(0.0, 0.4, 1.0);
-            // 3. 魅影紫色 (增加神秘感)
-            vec3 col_purple = vec3(0.6, 0.1, 0.9);
-            // 4. 珊瑚粉/玫瑰色 (延时摄影中的稀有色)
-            vec3 col_pink   = vec3(1.0, 0.2, 0.5);
-            // 5. 极地金/浅柠绿 (高光点缀)
-            vec3 col_gold   = vec3(0.8, 1.0, 0.3);
-
-            // --- 动态混色逻辑 ---
-            // 利用扭曲层 q 的不同分量来决定蓝绿基色
-            vec3 color = mix(col_green, col_blue, clamp(q.y * 1.2, 0.0, 1.0));
-
-            // 利用扭曲层 r 引入紫色和粉色的漂移感
-            color = mix(color, col_purple, clamp(r.x * 0.7, 0.0, 1.0));
-            color = mix(color, col_pink, clamp(length(r - q) * 0.4, 0.0, 1.0));
-
-            // 在光雾最浓郁的 FBM 峰值处，带入金色的辉光
-            color = mix(color, col_gold, pow(f, 4.0) * 0.8);
-
-            // 强度处理：保持极柔和的边缘
-            float intensity = exp(f * 2.2 - 1.2);
-            intensity *= 1.4;
-
-            // 从左上角向全屏的柔和扩散遮罩
-            float distFromTopLeft = length(p);
-            float mask = exp(-distFromTopLeft * 0.1); // 非常缓慢的衰减，确保铺满全屏
-
-            vec3 finalColor = color * intensity * mask;
-
-            // 添加星空背景 (闪烁的点)
-            float stars = fract(sin(dot(uv * u_resolution.xy, vec2(12.9898, 78.233))) * 43758.5453);
-            if (stars > 0.9995) {
-                float blink = 0.5 + 0.5 * sin(t * 5.0 + stars * 100.0);
-                finalColor += vec3(stars) * blink * (1.0 - intensity * 0.5); // 在极光较强处星点变淡
+                // 使用 res.a (亮度) 和 res.rgb (颜色)
+                // 引入分层淡出，减少层与层之间的硬碰撞
+                float layerAlpha = (0.75 - i * 0.1);
+                finalColor += res.rgb * res.a * layerAlpha;
             }
 
-            // 深色背景底色
-            finalColor += vec3(0.01, 0.02, 0.04);
+            // 背景深空底色
+            finalColor += vec3(0.002, 0.004, 0.012) * (1.0 - uv.y);
 
-            // 最终校色：增加对比度和鲜艳度
-            finalColor = smoothstep(-0.05, 1.1, finalColor);
+            // 极其微弱的星光
+            if (hash(uv * 1300.0) > 0.9997) {
+                finalColor += vec3(0.35) * (0.5 + 0.5 * sin(u_time + hash(uv)*10.0));
+            }
+
+            // 应用抖动并进行极致平滑校正
+            finalColor += dither;
+            finalColor = smoothstep(-0.08, 1.1, finalColor);
+            finalColor = pow(finalColor, vec3(0.85));
 
             gl_FragColor = vec4(finalColor, 1.0);
         }
